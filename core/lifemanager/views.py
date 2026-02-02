@@ -274,30 +274,37 @@ def create_assessment(request, sphere_id):
     })
 
 
+@login_required
 def assessment_history(request):
-    assessments = SphereAssessment.objects.filter(user=request.user).order_by('-date')
+    # Получаем все оценки
+    assessments = SphereAssessment.objects.filter(
+        user=request.user
+    ).select_related('sphere').order_by('-date')
 
-    # Подсчет статистики
+    # Статистика
     total_count = assessments.count()
-
-    # Подсчет оценок за последние 7 дней
     week_ago = timezone.now().date() - timedelta(days=7)
     last_week_count = assessments.filter(date__gte=week_ago).count()
 
-    # Подсчет средней оценки
-    if total_count > 0:
-        total_sum = sum(assessment.value for assessment in assessments)
-        average_score = round(total_sum / total_count, 1)
-    else:
-        average_score = 0
+    # Средняя оценка
+    avg_result = assessments.aggregate(avg=Avg('value'))
+    average_score = round(avg_result['avg'], 1) if avg_result['avg'] else 0
+
+    # Пагинация (8 оценок на страницу)
+    paginator = Paginator(assessments, 8)
+    page_number = request.GET.get('page')
+    try:
+        page_obj = paginator.get_page(page_number)
+    except (PageNotAnInteger, EmptyPage):
+        page_obj = paginator.get_page(1)
 
     return render(request, 'spheres/assessment_history.html', {
-        'assessments': assessments,
+        'assessments': page_obj.object_list,  # Только оценки текущей страницы
+        'page_obj': page_obj,                 # Для пагинации
         'total_count': total_count,
         'last_week_count': last_week_count,
-        'average_score': average_score,  # ← ЭТО УЖЕ ЕСТЬ!
+        'average_score': average_score,
     })
-
 
 @login_required
 def goal_list(request):
@@ -555,6 +562,12 @@ def diary_list(request):
     })
 
 
+# Список популярных смайликов
+EMOJI_LIST = [
+    '😊', '❤️', '🔥', '🎉', '🙏', '😎', '😢', '🤔', '🙌', '💪',
+    '🌟', '✨', '💯', '📚', '🌱', '🕊️', '🌈', '💡', '🎯', '🚀'
+]
+
 @login_required
 def create_diary_entry(request):
     spheres = LifeSphere.objects.all()
@@ -565,6 +578,7 @@ def create_diary_entry(request):
         sphere_id = request.POST.get('sphere') or None
         goal_id = request.POST.get('goal') or None
         media_file = request.FILES.get('media_file')
+        emoji = request.POST.get('emoji', '')  # ← новый параметр
 
         if not text:
             messages.error(request, "Текст записи обязателен.")
@@ -573,6 +587,7 @@ def create_diary_entry(request):
             entry = DiaryEntry(
                 user=request.user,
                 text=text,
+                emoji=emoji,  # ← сохраняем
                 media_file=media_file
             )
             if sphere_id:
@@ -580,15 +595,15 @@ def create_diary_entry(request):
             if goal_id:
                 entry.goal_id = goal_id
             entry.save()
-            logger.info(f"Пользователь {request.user.email} создал запись в дневнике (ID: {entry.id})")
             messages.success(request, "Запись добавлена!")
+            logger.info(f"Пользователь {request.user.email} создал запись в дневнике (ID: {entry.id})")
             return redirect('diary_list')
 
     return render(request, 'diary/create_diary_entry.html', {
         'spheres': spheres,
-        'goals': goals
+        'goals': goals,
+        'emoji_list': EMOJI_LIST,  # ← передаём в шаблон
     })
-
 
 @login_required
 def edit_diary_entry(request, entry_id):
@@ -601,26 +616,27 @@ def edit_diary_entry(request, entry_id):
         sphere_id = request.POST.get('sphere') or None
         goal_id = request.POST.get('goal') or None
         media_file = request.FILES.get('media_file')
+        emoji = request.POST.get('emoji', '')  # ← новый параметр
 
         if not text:
             messages.error(request, "Текст записи обязателен.")
         else:
             entry.text = text
+            entry.emoji = emoji  # ← обновляем
             entry.sphere_id = sphere_id
             entry.goal_id = goal_id
             if media_file:
                 entry.media_file = media_file
             entry.save()
-            logger.info(f"Пользователь {request.user.email} обновил запись в дневнике (ID: {entry.id})")
             messages.success(request, "Запись обновлена!")
             return redirect('diary_list')
 
     return render(request, 'diary/edit_diary_entry.html', {
         'entry': entry,
         'spheres': spheres,
-        'goals': goals
+        'goals': goals,
+        'emoji_list': EMOJI_LIST,  # ← передаём в шаблон
     })
-
 
 @login_required
 def delete_diary_entry(request, entry_id):
